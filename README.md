@@ -87,9 +87,9 @@ project/
 
 ## 🚀 Getting Started
 
-### 1. Clone the repository
+### 1. Clone the repository from GitHub
 ```bash
-git clone https://github.com/yourname/coffee-brewer-assistant.git
+git clone https://github.com/Kristaps-E/keglit-AE.2.5.git
 cd coffee-brewer-assistant
 ```
 
