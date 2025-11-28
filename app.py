@@ -16,17 +16,14 @@ from langchain_core.documents import Document
 from langchain_core.tools import tool
 from langchain_community.callbacks import get_openai_callback
 
-# -------------------------
 # LOGGING
-# -------------------------
+
 logging.basicConfig(level=logging.INFO)
 
 DATA_DIR = "DATA"
 RATE_LIMIT_REQUESTS_PER_MINUTE = 30
 
-# -------------------------
 # LANGUAGE MAP
-# -------------------------
 
 LANGUAGE_DISPLAY_TO_NAME = {
     "English": "English",
@@ -38,9 +35,7 @@ LANGUAGE_DISPLAY_TO_NAME = {
     "Français": "French",
 }
 
-# -------------------------
 # SPELLING HELP FOR COFFEE TERMS
-# -------------------------
 
 COFFEE_TERMS_FOR_SPELLING = [
     # brew devices
@@ -87,9 +82,7 @@ def find_spelling_correction(text: str) -> Optional[tuple[str, str]]:
     return None
 
 
-# -------------------------
 # KB SIGNATURE FOR AUTO-UPDATES
-# -------------------------
 
 def compute_kb_signature(path: str) -> tuple[int, float]:
     """
@@ -117,9 +110,7 @@ def compute_kb_signature(path: str) -> tuple[int, float]:
     return (len(mtimes), max(mtimes))
 
 
-# -------------------------
 # LOAD JSONL → DOCS
-# -------------------------
 
 def jsonl_to_text(rec: dict) -> str:
     """Convert a single JSONL record into human-readable text for embeddings."""
@@ -198,9 +189,7 @@ def build_vectorstore(api_key: str, kb_version: int) -> FAISS:
     return FAISS.from_documents(docs, embeddings)
 
 
-# -------------------------
-# TOOLS
-# -------------------------
+# TOOLS DEFINING
 
 @tool
 def suggest_recipe(
@@ -251,9 +240,7 @@ def grinder_help(
 TOOLS = [suggest_recipe, adjust_recipe, grinder_help]
 
 
-# -------------------------
 # AI (BASE MODEL; TOOLS BOUND PER-CALL)
-# -------------------------
 
 def build_ai(api_key: str) -> ChatOpenAI:
     """
@@ -268,9 +255,7 @@ def build_ai(api_key: str) -> ChatOpenAI:
     return base_model
 
 
-# -------------------------
 # RATE LIMIT
-# -------------------------
 
 def check_rate_limit() -> bool:
     """Simple per-minute rate limit using Streamlit session_state."""
@@ -288,14 +273,12 @@ def check_rate_limit() -> bool:
     return True
 
 
-# -------------------------
 # STREAMLIT STATE
-# -------------------------
 
 def init_state() -> None:
     """Initialize Streamlit session_state keys."""
     if "chat" not in st.session_state:
-        st.session_state["chat"] = []  # list of (role, msg)
+        st.session_state["chat"] = [] 
     if "ai" not in st.session_state:
         st.session_state["ai"] = None
     if "vs" not in st.session_state:
@@ -477,7 +460,6 @@ def build_messages(
     """
     Build a message list for ChatOpenAI using previous turns + context + new question.
     """
-    # Map UI label (e.g. "Latviešu") to a language name LLM will clearly understand (e.g. "Latvian")
     lang_name = LANGUAGE_DISPLAY_TO_NAME.get(language_label, "English")
 
     system_msg = (
@@ -535,7 +517,6 @@ def build_messages(
 
     messages = [("system", system_msg)]
 
-    # Language preference (hard rule)
     messages.append(
         (
             "system",
@@ -550,7 +531,6 @@ def build_messages(
         )
     )
 
-    # Spelling hint
     if spelling_hint is not None:
         wrong, correct = spelling_hint
         messages.append(
@@ -562,7 +542,6 @@ def build_messages(
             )
         )
 
-    # Add user profile if present
     if user_profile:
         profile_str = ", ".join(
             f"{k}={v}" for k, v in user_profile.items() if v is not None and v != ""
@@ -576,7 +555,6 @@ def build_messages(
                 )
             )
 
-    # Mode hint
     if mode != "Auto":
         mode_hint_map = {
             "Brew & Recipes": (
@@ -606,7 +584,6 @@ def build_messages(
         if mode_hint:
             messages.append(("system", f"Current conversation mode: {mode}. {mode_hint}"))
 
-    # RAG context (only if relevant and not empty)
     if context_text.strip():
         messages.append(
             (
@@ -617,21 +594,17 @@ def build_messages(
             )
         )
 
-    # Add previous turns
     for role, msg in chat_history:
         if role == "user":
             messages.append(("human", msg))
         else:
             messages.append(("assistant", msg))
 
-    # Current user message as final input
     messages.append(("human", user_input))
     return messages
 
 
-# -------------------------
 # CALLBACK: SEND MESSAGE ON ENTER
-# -------------------------
 
 def handle_user_input() -> None:
     """Send the message when the chat input changes (Enter pressed)."""
@@ -650,10 +623,8 @@ def handle_user_input() -> None:
         st.error("Model or vectorstore is not initialized.")
         return
 
-    # Misspelling detection for coffee terms (language-agnostic)
     spelling_hint = find_spelling_correction(query)
 
-    # Always retrieve context from the coffee knowledge base
     retriever = vs.as_retriever(search_kwargs={"k": 6})
     try:
         retrieval_query = query
@@ -679,7 +650,6 @@ def handle_user_input() -> None:
         spelling_hint=spelling_hint,
     )
 
-    # First LLM call: with tools bound
     tool_ai = base_ai.bind_tools(TOOLS)
 
     try:
@@ -699,7 +669,6 @@ def handle_user_input() -> None:
 
     tool_calls = getattr(response, "tool_calls", None)
 
-    # If there are tool calls, execute them and then do a second LLM call WITHOUT tools
     if tool_calls:
         tool_payloads = []
         for call in tool_calls:
@@ -735,8 +704,7 @@ def handle_user_input() -> None:
 
         tools_json = json.dumps(tool_payloads, ensure_ascii=False)
 
-        # Second call: plain model, tools disabled, just to generate human-friendly answer
-        followup_messages = list(messages)  # shallow copy
+        followup_messages = list(messages)
         followup_messages.append(
             (
                 "system",
@@ -766,37 +734,29 @@ def handle_user_input() -> None:
 
         output = final_response.content or ""
     else:
-        # No tools needed, just use the first response
         output = response.content or ""
 
-    # Update chat history
     st.session_state["chat"].append(("user", query))
     st.session_state["chat"].append(("assistant", output))
     st.session_state["last_docs"] = docs
 
-    # Clear input field
     st.session_state["chat_input"] = ""
 
-
-# -------------------------
 # MAIN
-# -------------------------
 
 def main() -> None:
     st.set_page_config(page_title="Coffee Brewer Assistant", page_icon="☕", layout="wide")
     init_state()
     inject_css()
 
-    # -------------
     # SIDEBAR
-    # -------------
+    
     with st.sidebar:
         st.markdown("### ☕ Control Panel")
 
         api_key = st.text_input("OpenAI API Key", type="password")
         st.session_state["api_key"] = api_key
 
-        # Language selector (multi-language support)
         lang_options = [
             "English",
             "Latviešu",
@@ -908,7 +868,6 @@ def main() -> None:
         if st.session_state["chat"]:
             chat = st.session_state["chat"]
 
-            # JSON export
             export_json = json.dumps(chat, ensure_ascii=False, indent=2)
             st.download_button(
                 "Download chat (JSON)",
@@ -916,8 +875,7 @@ def main() -> None:
                 file_name="coffee_brewer_assistant_chat.json",
                 mime="application/json",
             )
-
-            # CSV export
+            
             csv_buffer = io.StringIO()
             writer = csv.writer(csv_buffer)
             writer.writerow(["role", "message"])
@@ -930,7 +888,6 @@ def main() -> None:
                 mime="text/csv",
             )
 
-            # TXT export (plain text transcript)
             txt_lines = []
             for role, msg in chat:
                 txt_lines.append(f"{role.upper()}: {msg}")
@@ -948,22 +905,17 @@ def main() -> None:
         st.markdown("#### Knowledge base")
         st.caption("Reads all JSONL files from the DATA/ folder.")
 
-        # Manual reload (still available)
         if st.button("Reload DATA/ folder now"):
             st.session_state["kb_version"] += 1
             st.session_state["vs"] = None
-            # reset signature so it will be recomputed after rebuild
             st.session_state["kb_signature"] = None
             st.success("Knowledge base will be rebuilt with the latest files.")
 
-        # Automatic detection of DATA/ changes
         current_sig = compute_kb_signature(DATA_DIR)
         prev_sig = st.session_state.get("kb_signature")
         if prev_sig is None:
-            # first time: just store signature
             st.session_state["kb_signature"] = current_sig
         elif current_sig != prev_sig:
-            # DATA/ changed → trigger KB rebuild
             st.session_state["kb_version"] += 1
             st.session_state["vs"] = None
             st.session_state["kb_signature"] = current_sig
@@ -982,9 +934,8 @@ def main() -> None:
         st.markdown("---")
         st.caption("Rate limit: ~30 requests / minute per session.")
 
-    # -------------
     # HERO
-    # -------------
+
     st.markdown(
         """
         <div class="hero">
@@ -1002,31 +953,23 @@ def main() -> None:
         st.info("Enter your OpenAI API key in the sidebar to start.")
         return
 
-    # Build / cache vectorstore (with kb_version for manual and automatic reload)
     if st.session_state["vs"] is None:
         with st.spinner("Loading data and building vectorstore..."):
             st.session_state["vs"] = build_vectorstore(api_key, st.session_state["kb_version"])
 
-    # After successful build, make sure signature is up to date
     if st.session_state.get("kb_signature") is None:
         st.session_state["kb_signature"] = compute_kb_signature(DATA_DIR)
 
-    # Build / cache AI model (base, no tools)
     if st.session_state["ai"] is None:
         st.session_state["ai"] = build_ai(api_key)
 
-    # -------------
-    # TABS: Chat / What you can ask / How it works
-    # -------------
+
     chat_tab, ask_tab, how_tab = st.tabs(["💬 Chat", "❓ What you can ask", "⚙️ How it works"])
 
-    # -------------
-    # TAB 1: CHAT
-    # -------------
+
     with chat_tab:
         st.markdown('<div class="chat-wrapper">', unsafe_allow_html=True)
 
-        # Onboarding / guide when chat is empty
         if not st.session_state["chat"]:
             st.markdown(
                 """
@@ -1044,7 +987,6 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
                 """
             )
 
-        # Render previous messages with markdown (so lists, bold, etc. show correctly)
         for role, msg in st.session_state["chat"]:
             if role == "user":
                 st.markdown(f"**You:**\n\n{msg}")
@@ -1053,14 +995,12 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 
         st.markdown("---")
 
-        # Single text input: Enter triggers handle_user_input
         st.text_input(
             "Please write your message:",
             key="chat_input",
             on_change=handle_user_input,
         )
 
-        # Sources panel for last answer (always visible)
         with st.expander("🔍 Sources from knowledge base used for the last answer"):
             docs = st.session_state.get("last_docs", [])
             if not docs:
@@ -1074,9 +1014,7 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 
         st.markdown("</div>", unsafe_allow_html=True)
 
-    # -------------
-    # TAB 2: WHAT YOU CAN ASK
-    # -------------
+    
     with ask_tab:
         st.markdown('<div class="main-panel">', unsafe_allow_html=True)
         st.markdown("### What you can ask (coffee only)")
@@ -1121,9 +1059,8 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 
         st.markdown("</div>", unsafe_allow_html=True)
 
-    # -------------
-    # TAB 3: HOW IT WORKS
-    # -------------
+
+    
     with how_tab:
         st.markdown('<div class="main-panel">', unsafe_allow_html=True)
         st.markdown("### How this works")
