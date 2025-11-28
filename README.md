@@ -1,80 +1,184 @@
-# ☕ Coffee Brewer Assistant
-*A domain-specialized RAG chatbot for coffee brewing, origins, processing, varieties & gear.*
-
-## 🚀 Overview
-Coffee Brewer Assistant is a **coffee-focused AI chatbot** built with:
-
-- **Streamlit UI**
-- **LangChain + OpenAI (gpt-4o-mini)**
-- **FAISS vector search**
-- **JSONL knowledge base**
-- **Domain-specific tool calling**
-- **Spelling correction for coffee terms**
-- **Automatic KB reload**
-- **Token usage tracking**
-- **Multilingual output**
-
-The assistant answers **coffee-only** topics:
-- Brewing (V60, Kalita, Aeropress, batch brew)
-- Grinder & gear
-- Origins & varieties
-- Processing methods
-- SCA basics
-- Coffee defects
-- Extraction theory
+# Coffee Brewer Assistant ☕  
+A domain‑specialized Retrieval‑Augmented Generation (RAG) chatbot designed for coffee lovers, professionals, and enthusiasts.  
+This assistant helps you explore origins, varieties, processing methods, recipes, troubleshooting, grinder advice, and sensory topics — all powered by your own knowledge base.
 
 ---
 
-## ✨ Features
+## 🌟 Features
 
-### 🔍 RAG Knowledge Base
-- Reads `.jsonl` files from `DATA/`
-- Embeds with `text-embedding-3-small`
-- FAISS similarity search (`k=6`)
-- Auto-reload when files change
+### 🔎 Retrieval‑Augmented Generation (RAG)
+- Loads a curated knowledge base from the `DATA/` folder (`.jsonl` files)
+- Embeds documents with **OpenAI text-embedding-3-small**
+- Stores vectors using **FAISS**
+- Retrieves the top matching chunks for every query
 
-### 🔧 Smart Tool Calling
-Tools only run when appropriate:
-- `suggest_recipe`
-- `adjust_recipe`
-- `grinder_help`
+### 🧠 Domain Specialization — Coffee Only
+The assistant exclusively answers **coffee‑related questions**:
+- Brewing methods (V60, Kalita, Chemex, Aeropress, etc.)
+- Grinder & gear questions
+- Origins, varieties, terroir, altitude, climate
+- Processing (washed, natural, honey, anaerobic...)
+- Cupping, sensory analysis, SCA-style language
+- Extraction theory, troubleshooting
+- Green & roasted coffee defects
 
-### ✍️ Coffee Spelling Correction
-Recognizes misspellings like *Yirga* → **Yirgacheffe**
+If the user asks something unrelated, the assistant gently redirects them back to coffee topics.
 
-### 🌍 Multilingual Output
-Sidebar chooses output language:
-- **English, Latvian, Lithuanian, Estonian, German, Spanish, French**
+### 🧰 Built-in Tools (Function Calling)
+Three domain-relevant tools support structured answers:
+- `suggest_recipe` — baseline brew suggestions
+- `adjust_recipe` — taste‑driven brew modifications
+- `grinder_help` — troubleshooting grinder issues
 
-User input language does NOT matter.
+These return structured outputs included directly in the final assistant response.
 
-### 💾 Chat Export
-- JSON
-- CSV
-- TXT
+### 🔠 Multi‑Language Output
+You can choose the response language:
+- English  
+- Latviešu  
+- Lietuvių  
+- Eesti  
+- Deutsch  
+- Español  
+- Français  
 
-### 💸 Token Tracking
-Counts prompt + completion tokens and USD cost.
+⚠️ The assistant *always responds in the chosen language*, regardless of the input language.
+
+### 🔧 Automatic Knowledge Base Reloading
+- Detects changes in `DATA/` folder
+- Rebuilds the FAISS vectorstore automatically
+- Manual reload button included in the sidebar
+
+### 💬 Conversation Interface (Streamlit)
+- Clean chat layout
+- Coffee-related onboarding guide
+- Shows retrieved sources for each answer
+- Real-time token usage & cost tracking
+
+### 📤 Export Conversations
+Export your chat as:
+- **JSON**
+- **CSV**
+- **TXT**
+
+### 🛡️ Safety & Hallucination Reduction
+- Strict domain guard (coffee-only)  
+- Spell-checking with fuzzy matching for common coffee terms  
+- RAG-first behavior:  
+  - Uses your knowledge base  
+  - Avoids making up facts not in context  
+  - Admits uncertainty when needed  
 
 ---
 
-## 📦 Installation
+## 📁 Project Structure
 
-### 1. Create virtual environment
-```bash
-python -m venv .venv
-source .venv/bin/activate   # macOS/Linux
-.venv\Scripts\activate    # Windows
+```
+project/
+│
+├── DATA/                        # Your JSONL knowledge base files
+├── app.py                       # Main Streamlit application
+├── requirements.txt             # Python dependencies
+├── README.md                    # This file
+└── .venv/                       # (optional) virtual environment
 ```
 
-### 2. Install dependencies
+---
+
+## 🚀 Getting Started
+
+### 1. Clone the repository
+```bash
+git clone https://github.com/yourname/coffee-brewer-assistant.git
+cd coffee-brewer-assistant
+```
+
+### 2. Create and activate a virtual environment
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+### 3. Install dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
+### 4. Add your knowledge base  
+Place `.jsonl` files inside:
+
+```
+DATA/
+```
+
+### 5. Run the app
+```bash
+streamlit run app.py
+```
+
 ---
 
-## 📄 requirements.txt
+## 🧠 How the System Makes Decisions (Architecture)
+
+```
+┌──────────────────────────┐
+│     User Input           │
+└───────────┬──────────────┘
+            │
+            ▼
+┌──────────────────────────┐
+│  Spell Checker (coffee)  │
+│  Fuzzy matching (typos)  │
+└───────────┬──────────────┘
+            │
+            ▼
+┌──────────────────────────┐
+│   Coffee-only Filter     │
+│ (blocks unrelated Qs)    │
+└───────────┬──────────────┘
+            │
+            ▼
+┌──────────────────────────┐
+│  Retrieve Relevant Docs   │
+│ (FAISS vectorstore)       │
+└───────────┬──────────────┘
+            │
+            ▼
+┌──────────────────────────┐
+│   Build Chat Context      │
+│ - system prompt           │
+│ - user language           │
+│ - user profile            │
+│ - mode (brew/gear/etc.)   │
+│ - RAG snippets            │
+└───────────┬──────────────┘
+            │
+            ▼
+┌──────────────────────────┐
+│     LLM Decision         │
+│  (answer or tool call)   │
+└───────────┬──────────────┘
+            │
+       ┌────┴───────┐
+       │            │
+       ▼            ▼
+┌────────────┐  ┌──────────────────┐
+│  Answer     │  │   Tool Function  │
+│  Generation │  │  suggest/adjust  │
+└──────┬─────┘  └─────────┬────────┘
+       │                   │
+       ▼                   ▼
+   ┌───────────────────────────────┐
+   │   Final Response Assembly     │
+   │ + tool outputs                │
+   │ + RAG sources                 │
+   └───────────────────────────────┘
+```
+
+---
+
+## 🔧 Requirements
+
 ```
 streamlit==1.51.0
 langchain-openai==1.1.0
@@ -82,76 +186,44 @@ langchain-community==0.4.1
 langchain-core==1.1.0
 faiss-cpu==1.13.0
 openai==2.8.1
-python-dotenv==1.0.1
 ```
 
 ---
 
-## ▶️ Running the App
+## 🧪 Troubleshooting
 
+### “More than 10k changes” when pushing to Git
+You likely committed:
+- your **virtual environment**, or
+- Streamlit temporary files, or
+- large data files.
+
+Fix:
+1. Create a `.gitignore`:
+```
+.venv/
+__pycache__/
+*/__pycache__/
+DATA/*.pdf
+DATA/*.tmp
+```
+
+2. Reset and re-add clean files:
 ```bash
-streamlit run app.py
-```
-
-Place your `.jsonl` files in:
-
-```
-DATA/
-   origins.jsonl
-   sca_scoring.jsonl
-   defects.jsonl
-   processing.jsonl
-   ...
+git rm -rf --cached .
+git add .
 ```
 
 ---
 
-## 🧠 Architecture Diagram
-
-```
-User Input
-   │
-   ▼
-Language Override (sidebar)
-   │
-   ▼
-Spelling Correction
-   │
-   ▼
-FAISS Retriever (k=6)
-   │
-   ▼
-Prompt Builder:
-   - system prompt
-   - safety
-   - mode
-   - profile
-   - RAG context
-   - language policy
-   │
-   ▼
-GPT-4o-mini
-   │
-   ├── normal answer
-   └── tool call (only if recipe/grinder related)
-   │
-   ▼
-Final Output + Sources + Token cost
-```
+## 📜 License
+Add your preferred license here (MIT recommended).
 
 ---
 
-## 🤝 Contributions
-
-Future extensions:
-- Advanced indexing (RAPTOR)
-- Water chemistry dataset
-- Burr comparison dataset
-- Advanced analytics dashboard
+## 🙌 Contributions
+If you'd like to expand the knowledge base or add features, feel free to open an issue or PR.
 
 ---
 
-## 📬 Support
-If something acts weird, create an issue or ask for debugging help.
-
-Enjoy brewing world‑class coffee! ☕🔥
+Enjoy exploring the world of coffee with your personal RAG-powered assistant! ☕✨
