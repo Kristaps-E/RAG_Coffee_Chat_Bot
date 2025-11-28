@@ -42,7 +42,6 @@ You can choose the response language:
 - Español  
 - Français  
 
-⚠️ The assistant *always responds in the chosen language*, regardless of the input language.
 
 ### 🔧 Automatic Knowledge Base Reloading
 - Detects changes in `DATA/` folder
@@ -76,18 +75,18 @@ Export your chat as:
 ```
 project/
 │
-├── DATA/                        # Your JSONL knowledge base files
-├── app.py                       # Main Streamlit application
-├── requirements.txt             # Python dependencies
-├── README.md                    # This file
-└── .venv/                       # (optional) virtual environment
+├── DATA/                        
+├── app.py                     
+├── requirements.txt           
+├── README.md          
+└── .venv/         
 ```
 
 ---
 
 ## 🚀 Getting Started
 
-### 1. Clone the repository from GitHub
+### 1. Clone the repository from github
 ```bash
 git clone https://github.com/Kristaps-E/keglit-AE.2.5.git
 cd coffee-brewer-assistant
@@ -188,42 +187,22 @@ faiss-cpu==1.13.0
 openai==2.8.1
 ```
 
----
+## Future Improvemnts
 
-## 🧪 Troubleshooting
-
-### “More than 10k changes” when pushing to Git
-You likely committed:
-- your **virtual environment**, or
-- Streamlit temporary files, or
-- large data files.
-
-Fix:
-1. Create a `.gitignore`:
-```
-.venv/
-__pycache__/
-*/__pycache__/
-DATA/*.pdf
-DATA/*.tmp
-```
-
-2. Reset and re-add clean files:
-```bash
-git rm -rf --cached .
-git add .
-```
-
----
+- Add memory limits for chat - only 20 messages are shown/saved
+- Add more languages and improve their output
+- Add more data + some books and coffee science articles
+- Add Chat personality choices - barista, SCA cupper, trainer etc.
+- Review the promts with different LLM and imporve them for even less haluc.
+- Add a Brew History Log + Analytics Dashboard
+- Turn it in a real life product which can be used not only at home, but in coffee shops, roasteries etc.
+- Add MCP (Model Context Protocol) Tools to read more data
+- Integrate the app with external APIs, making it able to connect to different databases, tools, etc. to solve different tasks
+- Add more tools to it as well combine it with different agents
 
 ## 📜 License
-Add your preferred license here (MIT recommended).
+MIT License
+Copyright (c) 2025 Kristaps Eglītis
 
----
-
-## 🙌 Contributions
-If you'd like to expand the knowledge base or add features, feel free to open an issue or PR.
-
----
 
 Enjoy exploring the world of coffee with your personal RAG-powered assistant! ☕✨
