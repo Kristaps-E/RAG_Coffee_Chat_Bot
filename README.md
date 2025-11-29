@@ -191,7 +191,7 @@ openai==2.8.1
 
 - Add memory limits for chat - only 20 messages are shown/saved
 - Add more languages and improve their output
-- Add more data + some books and coffee science articles
+- Add more data + some books, coffee science articles, my own notes, and some tought process schemas
 - Add Chat personality choices - barista, SCA cupper, trainer etc.
 - Review the promts with different LLM and imporve them for even less haluc.
 - Add a Brew History Log + Analytics Dashboard
