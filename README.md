@@ -1,6 +1,15 @@
-# Coffee Brewer Assistant ☕  
-A domain‑specialized Retrieval‑Augmented Generation (RAG) chatbot designed for coffee lovers, professionals, and enthusiasts.  
-This assistant helps you explore origins, varieties, processing methods, recipes, troubleshooting, grinder advice, and sensory topics — all powered by your own knowledge base.
+# Coffee Brewer Assistant
+
+This project is a Streamlit-based coffee assistant that uses a local JSONL knowledge base and OpenAI models.
+
+Vector store
+- Note: this project no longer uses FAISS. It now uses a persistent Chroma vector database (directory: `chroma_db/`) for storing embeddings and nearest-neighbour search.
+- Embeddings: OpenAI `text-embedding-3-small`.
+- Persistent DB directory: `chroma_db/`.
+
+Rebuilding the vectorstore
+- To rebuild from scratch, remove or rename the `chroma_db/` directory and restart the app; the app will re-index `DATA/` and recreate the Chroma DB.
+- You can also trigger a rebuild from the app using the "Reload DATA/ folder now" button in the sidebar.
 
 ---
 

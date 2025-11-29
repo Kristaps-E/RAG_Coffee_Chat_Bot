@@ -11,7 +11,7 @@ import difflib
 import streamlit as st
 
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
-from langchain_community.vectorstores import FAISS
+from langchain_community.vectorstores import Chroma
 from langchain_core.documents import Document
 from langchain_core.tools import tool
 from langchain_community.callbacks import get_openai_callback
@@ -21,6 +21,7 @@ from langchain_community.callbacks import get_openai_callback
 logging.basicConfig(level=logging.INFO)
 
 DATA_DIR = "DATA"
+CHROMA_DIR = "chroma_db"  # Directory for Chroma persistent DB
 RATE_LIMIT_REQUESTS_PER_MINUTE = 30
 
 # LANGUAGE MAP
@@ -168,25 +169,107 @@ def load_all_jsonl_documents(path: str) -> List[Document]:
                         },
                     )
                 )
-    logging.info("Loaded %d documents from %s", path)
+    logging.info("Loaded %d documents from %s", len(docs), path)
     return docs
 
 
-@st.cache_resource(show_spinner=True)
-def build_vectorstore(api_key: str, kb_version: int) -> FAISS:
-    """
-    Build and cache a FAISS vectorstore from JSONL documents.
+class SimpleRetriever:
+    def __init__(self, docs: List[Document], k: int = 6):
+        self.docs = docs
+        self.k = k
 
-    kb_version is used to force a rebuild when the user presses 'Reload DATA/ folder now'
-    or when automatic KB update detects changes.
+    def invoke(self, query: str) -> List[Document]:
+        q = (query or "").lower()
+        q_tokens = re.findall(r"[A-Za-zÀ-ÿ0-9]+", q)
+        scores = []
+        for d in self.docs:
+            text = (d.page_content or "").lower()
+            score = 0
+            for t in q_tokens:
+                if not t:
+                    continue
+                score += text.count(t)
+            name = (d.metadata.get("name") or "").lower()
+            if any(t in name for t in q_tokens):
+                score += 5
+            scores.append((score, d))
+        scores.sort(key=lambda x: x[0], reverse=True)
+        top = [d for s, d in scores if s > 0][: self.k]
+        if not top:
+            return self.docs[: self.k]
+        return top
+
+
+class SimpleVectorStore:
+    def __init__(self, docs: List[Document]):
+        self.docs = docs
+
+    def as_retriever(self, search_kwargs=None):
+        k = 6
+        if search_kwargs:
+            k = search_kwargs.get("k", k)
+        return SimpleRetriever(self.docs, k=k)
+
+
+class ChromaRetrieverAdapter:
+    def __init__(self, retriever):
+        self._r = retriever
+
+    def invoke(self, query: str):
+        # Try the common LangChain retriever API names
+        if hasattr(self._r, "get_relevant_documents"):
+            return self._r.get_relevant_documents(query)
+        if hasattr(self._r, "get_relevant_items"):
+            return self._r.get_relevant_items(query)
+        # Fallback: try calling as a callable
+        try:
+            return self._r(query)
+        except Exception:
+            return []
+
+
+class ChromaVectorStoreAdapter:
+    def __init__(self, chroma_vs):
+        self._vs = chroma_vs
+
+    def as_retriever(self, search_kwargs=None):
+        retr = None
+        try:
+            retr = self._vs.as_retriever(search_kwargs=search_kwargs)
+        except Exception:
+            # some versions expose different signature
+            retr = self._vs.as_retriever()
+        return ChromaRetrieverAdapter(retr)
+
+
+@st.cache_resource(show_spinner=True)
+def build_vectorstore(api_key: str, kb_version: int):
+    """
+    Build and cache a vectorstore. Prefer Chroma + OpenAI embeddings; if that fails
+    (version mismatch / validation error), fall back to a simple in-memory retriever.
     """
     logging.info("Building vectorstore (kb_version=%d)", kb_version)
     os.environ["OPENAI_API_KEY"] = api_key
+
     docs = load_all_jsonl_documents(DATA_DIR)
     if not docs:
         raise RuntimeError("No JSONL documents found in DATA/ folder.")
-    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
-    return FAISS.from_documents(docs, embeddings)
+
+    # Try to build Chroma with OpenAI embeddings; if the environment / library
+    # versions cause a ValidationError (proxies kwarg mismatch, etc.), fall back.
+    try:
+        embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+        chroma_vs = Chroma.from_documents(
+            documents=docs,
+            embedding=embeddings,
+            persist_directory=CHROMA_DIR,
+        )
+        chroma_vs.persist()
+        logging.info("Built Chroma vectorstore successfully.")
+        return ChromaVectorStoreAdapter(chroma_vs)
+    except Exception as e:
+        logging.exception("Chroma/OpenAIEmbeddings build failed — falling back to simple in-memory retriever: %s", e)
+        return SimpleVectorStore(docs)
 
 
 # TOOLS DEFINING
@@ -278,7 +361,7 @@ def check_rate_limit() -> bool:
 def init_state() -> None:
     """Initialize Streamlit session_state keys."""
     if "chat" not in st.session_state:
-        st.session_state["chat"] = [] 
+        st.session_state["chat"] = []
     if "ai" not in st.session_state:
         st.session_state["ai"] = None
     if "vs" not in st.session_state:
@@ -344,6 +427,31 @@ body, [data-testid="stAppViewContainer"], .stMarkdown,
 .stTextInput label, .stSelectbox label {
     color: #222222;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+}
+
+/* Main content & hero headings — force black */
+.stMarkdown h1,
+.stMarkdown h2,
+.stMarkdown h3,
+.stMarkdown h4,
+.stMarkdown h5,
+.stMarkdown h6,
+.main-panel h1,
+.main-panel h2,
+.main-panel h3,
+.hero-title,
+.hero-subtitle {
+    color: #111111 !important;
+}
+
+/* Sidebar headings — keep light on dark background */
+section[data-testid="stSidebar"] .stMarkdown h1,
+section[data-testid="stSidebar"] .stMarkdown h2,
+section[data-testid="stSidebar"] .stMarkdown h3,
+section[data-testid="stSidebar"] h4,
+section[data-testid="stSidebar"] h5,
+section[data-testid="stSidebar"] h6 {
+    color: #F5F5F5 !important;
 }
 
 /* Sidebar */
@@ -496,7 +604,7 @@ def build_messages(
         "- Never call tools just because an origin, altitude, grinder name, or brew device is mentioned; "
         "  there must be an explicit need for a recipe or grinder fix.\n\n"
         "STYLE:\n"
-        "- Always start by answering the user's specific question as directly as possible.\n"
+        "- Always start with answering the user's specific question as directly as possible.\n"
         "- Keep your initial answer compact: usually 1–3 short paragraphs, or a concise brew card plus a few key "
         "  bullet points.\n"
         "- Only go into deep detail if the user explicitly asks for it, or the question itself clearly requests an "
@@ -811,6 +919,7 @@ def handle_user_input() -> None:
 
     st.session_state["chat_input"] = ""
 
+
 # MAIN
 
 def main() -> None:
@@ -819,7 +928,7 @@ def main() -> None:
     inject_css()
 
     # SIDEBAR
-    
+
     with st.sidebar:
         st.markdown("### ☕ Control Panel")
 
@@ -944,7 +1053,7 @@ def main() -> None:
                 file_name="coffee_brewer_assistant_chat.json",
                 mime="application/json",
             )
-            
+
             csv_buffer = io.StringIO()
             writer = csv.writer(csv_buffer)
             writer.writerow(["role", "message"])
@@ -1019,7 +1128,10 @@ def main() -> None:
     )
 
     if not api_key:
-        st.info("Enter your OpenAI API key in the sidebar to start.")
+        st.markdown(
+            '<p style="color:#111111; margin:0;">Enter your OpenAI API key in the sidebar to start.</p>',
+            unsafe_allow_html=True,
+        )
         return
 
     if st.session_state["vs"] is None:
@@ -1032,9 +1144,7 @@ def main() -> None:
     if st.session_state["ai"] is None:
         st.session_state["ai"] = build_ai(api_key)
 
-
     chat_tab, ask_tab, how_tab = st.tabs(["💬 Chat", "❓ What you can ask", "⚙️ How it works"])
-
 
     with chat_tab:
         st.markdown('<div class="chat-wrapper">', unsafe_allow_html=True)
@@ -1083,7 +1193,6 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 
         st.markdown("</div>", unsafe_allow_html=True)
 
-    
     with ask_tab:
         st.markdown('<div class="main-panel">', unsafe_allow_html=True)
         st.markdown("### What you can ask (coffee only)")
@@ -1128,8 +1237,6 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 
         st.markdown("</div>", unsafe_allow_html=True)
 
-
-    
     with how_tab:
         st.markdown('<div class="main-panel">', unsafe_allow_html=True)
         st.markdown("### How this works")
@@ -1140,7 +1247,7 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 
 - Your local JSONL files in the `DATA/` folder are turned into text chunks.  
 - Each chunk is embedded using OpenAI’s `text-embedding-3-small`.  
-- A FAISS vector store indexes those embeddings.  
+- A Chroma vector store indexes those embeddings.  
 
 **When you ask a question**
 
@@ -1177,7 +1284,7 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 **Knowledge base updates**
 
 - The app automatically monitors the `DATA/` folder for changes in `.jsonl` files (new files or modified timestamps).  
-- When changes are detected, it bumps an internal version counter and rebuilds the FAISS vectorstore so new data is used.  
+- When changes are detected, it bumps an internal version counter and rebuilds the Chroma vectorstore so new data is used.  
 - You can still force a manual refresh at any time using the **“Reload DATA/ folder now”** button in the sidebar.
 
 **Languages**
