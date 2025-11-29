@@ -517,19 +517,58 @@ def build_messages(
 
     messages = [("system", system_msg)]
 
-    messages.append(
-        (
-            "system",
-            "The response language is controlled by a UI selector.\n"
-            f"- Selected language: {lang_name}.\n"
-            "- You MUST answer in this language for all replies, even if the user writes in a different language.\n"
-            "- Only switch to a different language for a single reply if the user explicitly asks in their message, "
-            "for example: 'answer in German', 'please reply in Spanish', or similar.\n"
-            "- Only use languages from this set when switching: English, Latvian, Lithuanian, Estonian, German, "
-            "Spanish, French.\n"
-            "- Do not mix multiple languages in one answer unless the user explicitly requests that.",
-        )
+    base_language_msg = (
+        "The response language is controlled by a UI selector.\n"
+        f"- Selected language: {lang_name}.\n"
+        "- You MUST answer in this language for all replies, even if the user writes in a different language.\n"
+        "- Only switch to a different language for a single reply if the user explicitly asks in their message, "
+        "for example: 'answer in German', 'please reply in Spanish', or similar.\n"
+        "- Only use languages from this set when switching: English, Latvian, Lithuanian, Estonian, German, "
+        "Spanish, French.\n"
+        "- Do not mix multiple languages in one answer unless the user explicitly requests that.\n"
+        "- If earlier messages in the chat history requested a different response language, you must ignore them; "
+        "only the currently selected UI language and any explicit language instructions in the latest user message "
+        "are relevant."
     )
+
+    if lang_name == "French":
+        base_language_msg += (
+            "\n\nEn résumé : réponds toujours en français (la langue sélectionnée), même si la question est en anglais, "
+            "sauf si l'utilisateur te demande explicitement une autre langue. Ignore les anciennes demandes de langue "
+            "si elles ne correspondent plus à la langue sélectionnée."
+        )
+    elif lang_name == "Spanish":
+        base_language_msg += (
+            "\n\nEn resumen: responde siempre en español (el idioma seleccionado), aunque la pregunta esté en inglés, "
+            "a menos que el usuario pida explícitamente otro idioma. Ignora peticiones antiguas de idioma si ya no "
+            "coinciden avec el idioma seleccionado."
+        )
+    elif lang_name == "German":
+        base_language_msg += (
+            "\n\nKurz gesagt: Antworte immer auf Deutsch (die ausgewählte Sprache), auch wenn die Frage auf Englisch ist, "
+            "außer der Nutzer bittet ausdrücklich um eine andere Sprache. Ignoriere frühere Sprachwünsche, wenn sie "
+            "der aktuell ausgewählten Sprache widersprechen."
+        )
+    elif lang_name == "Latvian":
+        base_language_msg += (
+            "\n\nĪsumā: vienmēr atbildi latviešu valodā (izvēlētā valoda), pat ja jautājums ir angliski, "
+            "ja vien lietotājs skaidri nelūdz citu valodu. Ignorē iepriekšējos lūgumus par citu valodu, ja tie "
+            "vairs neatbilst izvēlētajai valodai."
+        )
+    elif lang_name == "Lithuanian":
+        base_language_msg += (
+            "\n\nTrumpai: visada atsakyk lietuvių kalba (pasirinkta kalba), net jei klausimas užduotas angliškai, "
+            "nebent vartotojas aiškiai paprašo kitos kalbos. Ignoruok ankstesnius kalbos prašymus, jei jie "
+            "prieštarauja dabar pasirinktai kalbai."
+        )
+    elif lang_name == "Estonian":
+        base_language_msg += (
+            "\n\nLühidalt: vasta alati eesti keeles (valitud keel), isegi kui küsimus on inglise keeles, "
+            "kui kasutaja ei palu selgesõnaliselt mõnda muud keelt. Eira varasemaid keelesoove, kui need on "
+            "konfliktis praegu valitud keelega."
+        )
+
+    messages.append(("system", base_language_msg))
 
     if spelling_hint is not None:
         wrong, correct = spelling_hint
@@ -705,15 +744,22 @@ def handle_user_input() -> None:
         tools_json = json.dumps(tool_payloads, ensure_ascii=False)
 
         followup_messages = list(messages)
+
+        lang_label = st.session_state.get("language", "English")
+        lang_name = LANGUAGE_DISPLAY_TO_NAME.get(lang_label, "English")
+
         followup_messages.append(
             (
                 "system",
                 "You previously decided to call some internal helper functions (tools) to help answer the user's "
                 "last coffee question. Here are their JSON results:\n"
                 f"{tools_json}\n\n"
-                "Now, ignoring tools and function names, answer the user's last question directly in normal language "
-                "in the selected response language. Do NOT mention tools, functions, JSON, or that you called "
-                "anything. Just give the best possible coffee answer.",
+                f"Now, ignoring tools and function names, answer the user's last question directly in normal language "
+                f"in {lang_name}. You must respond entirely in {lang_name}, even if the user's question was written "
+                "in another language. If the user explicitly asked for a different language in that latest message, you may "
+                "use that instead. You must ignore any earlier user or assistant messages that requested a different "
+                "response language if they conflict with this instruction. Do NOT mention tools, functions, JSON, or that you "
+                "called anything. Just give the best possible coffee answer.",
             )
         )
 
@@ -735,6 +781,29 @@ def handle_user_input() -> None:
         output = final_response.content or ""
     else:
         output = response.content or ""
+
+    lang_label = st.session_state.get("language", "English")
+    lang_name = LANGUAGE_DISPLAY_TO_NAME.get(lang_label, "English")
+    try:
+        with get_openai_callback() as cb3:
+            translation_messages = [
+                (
+                    "system",
+                    f"You are a translation helper. Rewrite the assistant's coffee answer entirely in {lang_name}. "
+                    f"Do not change its meaning or add explanations. Output only the rewritten answer in {lang_name}."
+                ),
+                ("human", output),
+            ]
+            translation_response = base_ai.invoke(translation_messages)
+        usage = st.session_state["token_usage"]
+        usage["prompt"] += cb3.prompt_tokens
+        usage["completion"] += cb3.completion_tokens
+        usage["total"] += cb3.total_tokens
+        usage["cost"] += cb3.total_cost
+        st.session_state["token_usage"] = usage
+        output = translation_response.content or output
+    except Exception:
+        logging.exception("Language enforcement translation failed")
 
     st.session_state["chat"].append(("user", query))
     st.session_state["chat"].append(("assistant", output))
