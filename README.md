@@ -2,24 +2,12 @@
 
 This project is a Streamlit-based coffee assistant that uses a local JSONL knowledge base and OpenAI models.
 
-Vector store
-- Note: this project no longer uses FAISS. It now uses a persistent Chroma vector database (directory: `chroma_db/`) for storing embeddings and nearest-neighbour search.
-- Embeddings: OpenAI `text-embedding-3-small`.
-- Persistent DB directory: `chroma_db/`.
-
-Rebuilding the vectorstore
-- To rebuild from scratch, remove or rename the `chroma_db/` directory and restart the app; the app will re-index `DATA/` and recreate the Chroma DB.
-- You can also trigger a rebuild from the app using the "Reload DATA/ folder now" button in the sidebar.
-
----
-
 ## 🌟 Features
 
 ### 🔎 Retrieval‑Augmented Generation (RAG)
 - Loads a curated knowledge base from the `DATA/` folder (`.jsonl` files)
 - Embeds documents with **OpenAI text-embedding-3-small**
-- Stores vectors using **FAISS**
-- Retrieves the top matching chunks for every query
+- Stores vectors using **CHROMA_DB**
 
 ### 🧠 Domain Specialization — Coffee Only
 The assistant exclusively answers **coffee‑related questions**:
@@ -60,7 +48,6 @@ You can choose the response language:
 ### 💬 Conversation Interface (Streamlit)
 - Clean chat layout
 - Coffee-related onboarding guide
-- Shows retrieved sources for each answer
 - Real-time token usage & cost tracking
 
 ### 📤 Export Conversations
@@ -148,7 +135,7 @@ streamlit run app.py
             ▼
 ┌──────────────────────────┐
 │  Retrieve Relevant Docs   │
-│ (FAISS vectorstore)       │
+│ (Chroma_db vectorstore)       │
 └───────────┬──────────────┘
             │
             ▼
@@ -189,25 +176,34 @@ streamlit run app.py
 
 ```
 streamlit==1.51.0
+openai==2.8.1
+langchain==0.1.17
+langchain-core==1.1.0
 langchain-openai==1.1.0
 langchain-community==0.4.1
-langchain-core==1.1.0
-faiss-cpu==1.13.0
-openai==2.8.1
+chromadb>=0.3.27
+pyarrow==15.0.2
+pandas==2.2.2
+numpy==1.26.4
+tiktoken==0.7.0
+
 ```
 
 ## Future Improvemnts
 
-- Add memory limits for chat - only 20 messages are shown/saved
+- Shows retrieved sources for each answer and accuracy for the answer
+- Add memory limits for chat – only 20 messages are shown/saved
 - Add more languages and improve their output
-- Add more data + some books, coffee science articles, my own notes, and some tought process schemas
-- Add Chat personality choices - barista, SCA cupper, trainer etc.
-- Review the promts with different LLM and imporve them for even less haluc.
+- Add more data + some books, coffee science articles, my own notes, and some thought-process schemas
+- Add Chat personality choices – barista, SCA cupper, trainer, etc.
+- Review the prompts with different LLMs and improve them for even less hallucination
 - Add a Brew History Log + Analytics Dashboard
-- Turn it in a real life product which can be used not only at home, but in coffee shops, roasteries etc.
+- Turn it into a real-life product usable not only at home, but also in coffee shops and roasteries
 - Add MCP (Model Context Protocol) Tools to read more data
-- Integrate the app with external APIs, making it able to connect to different databases, tools, etc. to solve different tasks
-- Add more tools to it as well combine it with different agents
+- Integrate the app with external APIs, enabling it to connect to different databases and tools to solve additional tasks
+- Add more tools and combine it with agent systems
+- Add RAG evaluation metrics – implement quantitative measures such as retrieval accuracy, similarity scores, response relevance, and elapsed time to continuously improve system grounding
+- Add source attribution – provide the sources/URLs of retrieved data and display them in the UI alongside the model’s answers
 
 ## 📜 License
 MIT License

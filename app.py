@@ -7,6 +7,9 @@ import io
 import csv
 import re
 import difflib
+import inspect
+
+import numpy as np  # for RAG similarity evaluation
 
 import streamlit as st
 
@@ -21,7 +24,7 @@ from langchain_community.callbacks import get_openai_callback
 logging.basicConfig(level=logging.INFO)
 
 DATA_DIR = "DATA"
-CHROMA_DIR = "chroma_db"  # Directory for Chroma persistent DB
+CHROMA_DIR = "chroma_db"
 RATE_LIMIT_REQUESTS_PER_MINUTE = 30
 
 # LANGUAGE MAP
@@ -72,7 +75,6 @@ def find_spelling_correction(text: str) -> Optional[tuple[str, str]]:
         low = tok.lower()
         if low in vocab:
             continue
-        # Only bother with "real" words
         if len(low) < 4:
             continue
         candidates = difflib.get_close_matches(low, vocab, n=1, cutoff=0.84)
@@ -136,6 +138,21 @@ def jsonl_to_text(rec: dict) -> str:
     return "\n".join(lines)
 
 
+def normalize_doc_metadata(rec: dict, source_fname: str) -> dict:
+    """Return normalized metadata dict for a JSONL record (keeps original keys for debugging)."""
+    md = {}
+    md["source_file"] = source_fname
+    md["id"] = rec.get("id") or rec.get("uid") or rec.get("record_id") or None
+    name = rec.get("name") or rec.get("title") or rec.get("id") or None
+    if isinstance(name, (list, dict)):
+        name = json.dumps(name, ensure_ascii=False)
+    md["name"] = name
+    md["type"] = rec.get("type")
+    md["url"] = rec.get("url") or rec.get("link") or rec.get("source_url")
+    md["_original_keys"] = list(rec.keys())
+    return md
+
+
 def load_all_jsonl_documents(path: str) -> List[Document]:
     """Load all .jsonl files in a folder into LangChain Document objects."""
     docs: List[Document] = []
@@ -161,12 +178,7 @@ def load_all_jsonl_documents(path: str) -> List[Document]:
                 docs.append(
                     Document(
                         page_content=jsonl_to_text(rec),
-                        metadata={
-                            "source_file": fname,
-                            "id": rec.get("id"),
-                            "name": rec.get("name") or rec.get("title"),
-                            "type": rec.get("type"),
-                        },
+                        metadata=normalize_doc_metadata(rec, fname),
                     )
                 )
     logging.info("Loaded %d documents from %s", len(docs), path)
@@ -193,9 +205,11 @@ class SimpleRetriever:
             if any(t in name for t in q_tokens):
                 score += 5
             scores.append((score, d))
+            logging.debug("Doc %s scored %d", d.metadata.get("id"), score)
         scores.sort(key=lambda x: x[0], reverse=True)
         top = [d for s, d in scores if s > 0][: self.k]
         if not top:
+            logging.warning("SimpleRetriever: no positive-score docs, returning first %d docs", self.k)
             return self.docs[: self.k]
         return top
 
@@ -212,34 +226,96 @@ class SimpleVectorStore:
 
 
 class ChromaRetrieverAdapter:
-    def __init__(self, retriever):
+    def __init__(self, retriever, docs=None):
         self._r = retriever
+        self._fallback_docs = docs or []
 
-    def invoke(self, query: str):
-        # Try the common LangChain retriever API names
-        if hasattr(self._r, "get_relevant_documents"):
-            return self._r.get_relevant_documents(query)
-        if hasattr(self._r, "get_relevant_items"):
-            return self._r.get_relevant_items(query)
-        # Fallback: try calling as a callable
+    def invoke(self, query: str, k: int = 6):
+        """
+        Try multiple common retriever/function signatures and return a list of Documents.
+        If the underlying retriever returns nothing or fails, return fallback docs.
+        """
         try:
-            return self._r(query)
+            if hasattr(self._r, "get_relevant_documents"):
+                fn = self._r.get_relevant_documents
+                try:
+                    res = fn(query)
+                except TypeError:
+                    try:
+                        res = fn(query, k=k)
+                    except Exception:
+                        res = fn(query, 6)
+                if res:
+                    return res
+
+            if hasattr(self._r, "get_relevant_items"):
+                fn = self._r.get_relevant_items
+                try:
+                    res = fn(query)
+                except TypeError:
+                    try:
+                        res = fn(query, k=k)
+                    except Exception:
+                        res = fn(query, 6)
+                if res:
+                    return res
+
+            if hasattr(self._r, "similarity_search"):
+                fn = self._r.similarity_search
+                try:
+                    res = fn(query, k=k)
+                except TypeError:
+                    try:
+                        res = fn(query)
+                    except Exception:
+                        res = []
+                if res:
+                    return res
+
+            if callable(self._r):
+                try:
+                    res = self._r(query)
+                except TypeError:
+                    try:
+                        res = self._r(query, k=k)
+                    except Exception:
+                        logging.exception("Callable retriever failed with both (query) and (query, k).")
+                        res = []
+                if res:
+                    return res
+
+            logging.warning("ChromaRetrieverAdapter: underlying retriever returned no results or unsupported interface.")
         except Exception:
-            return []
+            logging.exception("ChromaRetrieverAdapter: retriever invocation failed")
+
+        if self._fallback_docs:
+            logging.warning("ChromaRetrieverAdapter: returning %d fallback docs", min(len(self._fallback_docs), k))
+            return self._fallback_docs[:k]
+        return []
 
 
 class ChromaVectorStoreAdapter:
-    def __init__(self, chroma_vs):
+    def __init__(self, chroma_vs, docs=None):
         self._vs = chroma_vs
+        self._docs = docs or []
 
     def as_retriever(self, search_kwargs=None):
         retr = None
         try:
             retr = self._vs.as_retriever(search_kwargs=search_kwargs)
         except Exception:
-            # some versions expose different signature
-            retr = self._vs.as_retriever()
-        return ChromaRetrieverAdapter(retr)
+            logging.exception("ChromaVectorStoreAdapter: as_retriever signature mismatch, trying default signature")
+            try:
+                retr = self._vs.as_retriever()
+            except Exception:
+                logging.exception("ChromaVectorStoreAdapter: underlying as_retriever failed completely")
+                return SimpleRetriever(self._docs)
+
+        if retr is None:
+            logging.warning("ChromaVectorStoreAdapter: underlying retriever is None, falling back to SimpleRetriever")
+            return SimpleRetriever(self._docs)
+
+        return ChromaRetrieverAdapter(retr, docs=self._docs)
 
 
 @st.cache_resource(show_spinner=True)
@@ -247,16 +323,24 @@ def build_vectorstore(api_key: str, kb_version: int):
     """
     Build and cache a vectorstore. Prefer Chroma + OpenAI embeddings; if that fails
     (version mismatch / validation error), fall back to a simple in-memory retriever.
+
+    IMPORTANT: we always delete the old Chroma directory before rebuilding, to avoid
+    loading stale or empty indexes when DATA/ changes.
     """
     logging.info("Building vectorstore (kb_version=%d)", kb_version)
     os.environ["OPENAI_API_KEY"] = api_key
 
     docs = load_all_jsonl_documents(DATA_DIR)
+    logging.info("build_vectorstore: loaded %d docs from DATA/", len(docs))
     if not docs:
         raise RuntimeError("No JSONL documents found in DATA/ folder.")
 
-    # Try to build Chroma with OpenAI embeddings; if the environment / library
-    # versions cause a ValidationError (proxies kwarg mismatch, etc.), fall back.
+    if os.path.exists(CHROMA_DIR):
+        import shutil
+
+        logging.info("Removing existing Chroma directory at %s", CHROMA_DIR)
+        shutil.rmtree(CHROMA_DIR)
+
     try:
         embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
         chroma_vs = Chroma.from_documents(
@@ -265,11 +349,29 @@ def build_vectorstore(api_key: str, kb_version: int):
             persist_directory=CHROMA_DIR,
         )
         chroma_vs.persist()
-        logging.info("Built Chroma vectorstore successfully.")
-        return ChromaVectorStoreAdapter(chroma_vs)
+        logging.info("Built Chroma vectorstore successfully with %d docs.", len(docs))
+        texts = [(d.page_content or "")[:300] for d in docs]
+        try:
+            doc_vecs = embeddings.embed_documents(texts)
+        except Exception:
+            logging.exception("Precomputing doc embeddings failed; continuing without cache")
+            doc_vecs = None
+        adapter = ChromaVectorStoreAdapter(chroma_vs, docs=docs)
+        if doc_vecs:
+            adapter._doc_embeddings = doc_vecs
+        return adapter
     except Exception as e:
         logging.exception("Chroma/OpenAIEmbeddings build failed — falling back to simple in-memory retriever: %s", e)
-        return SimpleVectorStore(docs)
+        try:
+            embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+            texts = [(d.page_content or "")[:300] for d in docs]
+            doc_vecs = embeddings.embed_documents(texts)
+        except Exception:
+            doc_vecs = None
+        svs = SimpleVectorStore(docs)
+        if doc_vecs:
+            svs._doc_embeddings = doc_vecs
+        return svs
 
 
 # TOOLS DEFINING
@@ -282,14 +384,66 @@ def suggest_recipe(
     strength: str = "medium",
 ) -> dict:
     """
-    Suggest a baseline filter coffee recipe.
+    Generate a realistic baseline filter coffee recipe based on origin, process,
+    brew method and desired flavour strength. Returns a structured recipe card.
     """
-    return {
-        "note": (
-            f"Suggested recipe for origin={origin}, process={process}, "
-            f"device={brew_device}, strength={strength}."
-        )
+
+    device_defaults = {
+        "v60": {"ratio": "1:16", "temp": 94, "grind": "medium-fine"},
+        "kalita": {"ratio": "1:16.5", "temp": 93, "grind": "medium"},
+        "chemex": {"ratio": "1:15.5", "temp": 95, "grind": "medium-coarse"},
+        "aeropress": {"ratio": "1:15", "temp": 93, "grind": "fine"},
+        "french": {"ratio": "1:15", "temp": 96, "grind": "coarse"},
+        "batch": {"ratio": "1:16", "temp": 92, "grind": "medium"},
     }
+
+    d = device_defaults.get(brew_device.lower(), device_defaults["v60"])
+
+    strength_mod = {
+        "light": +0.5,
+        "medium": 0.0,
+        "strong": -0.5,
+    }
+    mod = strength_mod.get(strength.lower(), 0.0)
+
+    water_ratio = float(d["ratio"].split(":")[1])
+    water_ratio = max(13.5, min(18, water_ratio + mod))
+    ratio_out = f"1:{water_ratio:.1f}"
+
+    notes = []
+    if origin:
+        if "ethiopia" in origin.lower():
+            notes.append("bright and floral profile; use slightly higher temp for clarity")
+        elif "kenya" in origin.lower():
+            notes.append("juicy acidity; avoid too fine grind to prevent astringency")
+        elif "colombia" in origin.lower():
+            notes.append("balanced sweetness; works well with baseline recipe")
+
+    if process:
+        if "natural" in process.lower():
+            notes.append("natural process—expect more fruitiness; consider coarser grind")
+        elif "washed" in process.lower():
+            notes.append("washed—clean cup; keep grind moderate for clarity")
+        elif "honey" in process.lower():
+            notes.append("honey process—sweet and syrupy; avoid overly hot water")
+
+    return {
+        "recipe": {
+            "brew_device": brew_device,
+            "ratio": ratio_out,
+            "water_temp_c": d["temp"],
+            "grind_setting": d["grind"],
+            "dose_g": 18,
+            "total_water_g": round(18 * water_ratio),
+            "steps": [
+                "1. Bloom with 2–3× dose for 30–45 seconds.",
+                "2. Pour in pulses until reaching total water weight.",
+                "3. Target total brew time 2:30–3:00 depending on device.",
+            ],
+        },
+        "notes": notes,
+    }
+
 
 
 @tool
@@ -299,25 +453,132 @@ def adjust_recipe(
     ratio: Optional[str] = None,
 ) -> dict:
     """
-    Suggest adjustments to a recipe based on taste symptoms.
+    Suggest concrete recipe adjustments based on sensory symptoms.
+    Returns a structured set of adjustments and reasoning.
     """
-    return {
-        "note": (
-            f"Adjusting recipe because it's '{symptom}'. "
-            f"(brew_time_s={brew_time_s}, ratio={ratio})"
-        )
+
+    symptom = symptom.lower()
+
+    adjustments = {
+        "sour": {
+            "adjust": [
+                "Grind finer to increase extraction",
+                "Increase water temperature by 1–2°C",
+                "Extend total brew time by 10–20s",
+            ],
+            "why": "Sour cups generally come from under-extraction.",
+        },
+        "bitter": {
+            "adjust": [
+                "Grind coarser to reduce extraction",
+                "Lower water temperature by 1–2°C",
+                "Reduce agitation / stirring",
+            ],
+            "why": "Bitterness often indicates over-extraction or over-agitation.",
+        },
+        "astringent": {
+            "adjust": [
+                "Grind slightly coarser",
+                "Shorten brew time",
+                "Use a more gentle pouring pattern",
+            ],
+            "why": "Astringency comes from drying over-extraction of cellulose/tannins.",
+        },
+        "weak": {
+            "adjust": [
+                "Grind finer",
+                "Increase dose slightly (e.g., +1g)",
+                "Use a stronger ratio",
+            ],
+            "why": "Weak cups usually result from low extraction or too much dilution.",
+        },
+        "muddy": {
+            "adjust": [
+                "Grind coarser",
+                "Reduce agitation",
+                "Use a more even pour pattern",
+            ],
+            "why": "Muddiness comes from excessive fines or disturbed bed structure.",
+        },
     }
+
+    result = adjustments.get(symptom, {
+        "adjust": ["No predefined adjustments—provide a known tasting issue."],
+        "why": "Unknown symptom.",
+    })
+
+    extra = {}
+    if brew_time_s:
+        extra["brew_time_comment"] = (
+            "Brew time seems short; this supports under-extraction symptoms."
+            if brew_time_s < 135
+            else "Brew time seems long; this supports over-extraction symptoms."
+            if brew_time_s > 210
+            else "Brew time is within normal range."
+        )
+
+    if ratio:
+        try:
+            r_val = float(ratio.split(":")[1])
+            if r_val > 17:
+                extra["ratio_comment"] = "Diluted ratio; flavours may seem weak."
+            elif r_val < 15:
+                extra["ratio_comment"] = "Concentrated ratio; extraction load is high."
+        except Exception:
+            pass
+
+    return {
+        "symptom": symptom,
+        "adjustments": result["adjust"],
+        "reason": result["why"],
+        "context_analysis": extra,
+    }
+
 
 
 @tool
 def grinder_help(
     grinder_name: str,
     issue: str = "inconsistent",
-) -> str:
+) -> dict:
     """
-    Provide high-level troubleshooting tips for a grinder.
+    Provide structured troubleshooting for common grinder problems:
+    inconsistent grind, fines, slow drawdown, retention, burr alignment, etc.
     """
-    return f"Troubleshooting grinder '{grinder_name}' for issue '{issue}'."
+
+    issue = issue.lower()
+
+    resolutions = {
+        "inconsistent": [
+            "Check burr alignment (loosen → reseat → retighten).",
+            "Ensure hopper is not overloaded.",
+            "Purge 2–3g before brewing.",
+        ],
+        "fines": [
+            "Grind coarser.",
+            "Clean burr chamber to reduce static clumping.",
+            "Use RDT (slight water mist) to reduce static.",
+        ],
+        "slow": [
+            "Grind coarser.",
+            "Check for fines buildup in the burr chamber.",
+            "Ensure burrs are not damaged or misaligned.",
+        ],
+        "retention": [
+            "Use single dosing and bellows (if safe for that grinder).",
+            "Clean chute path.",
+            "Use RDT to reduce static adhesion.",
+        ],
+    }
+
+    return {
+        "grinder": grinder_name,
+        "issue": issue,
+        "suggestions": resolutions.get(
+            issue,
+            ["No predefined troubleshooting for this issue—provide a known grinder issue."],
+        ),
+    }
 
 
 TOOLS = [suggest_recipe, adjust_recipe, grinder_help]
@@ -391,9 +652,6 @@ def init_state() -> None:
             "total": 0,
             "cost": 0.0,
         }
-    # store API key if needed later
-    if "api_key" not in st.session_state:
-        st.session_state["api_key"] = ""
 
 
 def inject_css() -> None:
@@ -565,9 +823,7 @@ def build_messages(
     language_label: str,
     spelling_hint: Optional[tuple[str, str]] = None,
 ):
-    """
-    Build a message list for ChatOpenAI using previous turns + context + new question.
-    """
+    """Build a message list for ChatOpenAI using previous turns + context + new question."""
     lang_name = LANGUAGE_DISPLAY_TO_NAME.get(language_label, "English")
 
     system_msg = (
@@ -670,7 +926,7 @@ def build_messages(
             "prieštarauja dabar pasirinktai kalbai."
         )
     elif lang_name == "Estonian":
-        base_language_msg += (
+        base_language_msg +=(
             "\n\nLühidalt: vasta alati eesti keeles (valitud keel), isegi kui küsimus on inglise keeles, "
             "kui kasutaja ei palu selgesõnaliselt mõnda muud keelt. Eira varasemaid keelesoove, kui need on "
             "konfliktis praegu valitud keelega."
@@ -772,13 +1028,121 @@ def handle_user_input() -> None:
 
     spelling_hint = find_spelling_correction(query)
 
-    retriever = vs.as_retriever(search_kwargs={"k": 6})
     try:
         retrieval_query = query
         if spelling_hint is not None:
             _, corrected = spelling_hint
             retrieval_query = f"{query} ({corrected})"
-        docs = retriever.invoke(retrieval_query)
+
+        retriever = None
+        for kwargs in [{"search_kwargs": {"k": 6}}, {}]:
+            try:
+                retriever = vs.as_retriever(**kwargs) if kwargs else vs.as_retriever()
+                break
+            except Exception:
+                logging.debug("as_retriever failed, trying fallback")
+        if retriever is None:
+            logging.warning("vs.as_retriever exhausted all fallbacks")
+
+        logging.info("handle_user_input: retriever object type=%s", type(retriever))
+        docs = []
+        if retriever is not None:
+            try:
+                if hasattr(retriever, "invoke"):
+                    docs = retriever.invoke(retrieval_query) or []
+                elif callable(retriever):
+                    docs = retriever(retrieval_query) or []
+                else:
+                    logging.debug("Retriever has no invoke/callable interface: %s", type(retriever))
+            except Exception:
+                logging.exception("Retriever invocation failed")
+
+        if not docs:
+            fallback_docs = []
+            try:
+                if hasattr(vs, "_docs") and vs._docs:
+                    fallback_docs = vs._docs[:6]
+                elif hasattr(vs, "docs") and vs.docs:
+                    fallback_docs = vs.docs[:6]
+            except Exception:
+                logging.exception("Failed to extract fallback docs from vectorstore object")
+
+            if fallback_docs:
+                logging.warning("Retriever returned 0 docs — using %d fallback KB docs", len(fallback_docs))
+                st.warning("Retrieval returned no results; using fallback documents from the local KB.")
+                docs = fallback_docs
+            else:
+                logging.warning("handle_user_input: retriever returned no docs and no fallback available")
+
+        logging.info("handle_user_input: final docs count=%d", len(docs) if docs is not None else 0)
+        try:
+            for i, dd in enumerate(docs[:12], start=1):
+                md = getattr(dd, "metadata", {}) or {}
+                excerpt = (getattr(dd, "page_content", "") or "")[:300].replace("\n", " ")
+                logging.debug(
+                    "RETRIEVED DOC %d: source_file=%s name=%s keys=%s excerpt=%s",
+                    i,
+                    md.get("source_file"),
+                    md.get("name"),
+                    list(md.keys()),
+                    excerpt,
+                )
+                if not md.get("source_file") or not md.get("name"):
+                    logging.warning("Retrieved doc %d missing source_file or name; metadata=%s", i, md)
+        except Exception:
+            logging.exception("Failed logging detailed retrieved docs")
+
+        try:
+            embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+            q_vec = embeddings.embed_query(retrieval_query)
+            texts = [(d.page_content or "")[:300] for d in docs]
+            doc_vecs = None
+            try:
+                if hasattr(vs, "_doc_embeddings") and getattr(vs, "_docs", None):
+                    mapping = {((dd.page_content or "")[:300]): vec for dd, vec in zip(vs._docs, vs._doc_embeddings)}
+                    doc_vecs = []
+                    missing_idx = []
+                    for i, t in enumerate(texts):
+                        vec = mapping.get(t)
+                        if vec is None:
+                            doc_vecs.append(None)
+                            missing_idx.append(i)
+                        else:
+                            doc_vecs.append(vec)
+                    if missing_idx:
+                        missing_texts = [texts[i] for i in missing_idx]
+                        missing_vecs = embeddings.embed_documents(missing_texts)
+                        for j, idx in enumerate(missing_idx):
+                            doc_vecs[idx] = missing_vecs[j]
+            except Exception:
+                logging.debug("Failed to reuse cached doc embeddings; will compute fresh embeddings")
+            if doc_vecs is None:
+                doc_vecs = embeddings.embed_documents(texts)
+            
+            sims = []
+            q = np.array(q_vec, dtype=float)
+            for vec in doc_vecs:
+                if vec is None:
+                    sims.append(0.0)
+                else:
+                    v = np.array(vec, dtype=float)
+                    denom = (np.linalg.norm(q) * np.linalg.norm(v))
+                    sims.append(0.0 if denom == 0 else float(np.dot(q, v) / denom))
+            
+            doc_score_pairs = list(zip(docs, sims))
+            doc_score_pairs.sort(key=lambda x: x[1], reverse=True)
+            
+            threshold = 0.35  # Adjust based on your KB quality
+            filtered_by_sim = [d for d, s in doc_score_pairs if s >= threshold]
+            
+            if filtered_by_sim:
+                logging.info("Similarity filter: %d -> %d docs (threshold=%.2f)", len(docs), len(filtered_by_sim), threshold)
+                docs = filtered_by_sim
+            else:
+                logging.warning("No docs above threshold %.2f; keeping top 3 by similarity", threshold)
+                docs = [d for d, s in doc_score_pairs[:3]]
+        except Exception:
+            logging.exception("Similarity-based filtering failed; using original retrieval order")
     except Exception:
         logging.exception("Retriever invoke failed")
         st.error("Something went wrong while retrieving context from the knowledge base.")
@@ -892,26 +1256,27 @@ def handle_user_input() -> None:
 
     lang_label = st.session_state.get("language", "English")
     lang_name = LANGUAGE_DISPLAY_TO_NAME.get(lang_label, "English")
-    try:
-        with get_openai_callback() as cb3:
-            translation_messages = [
-                (
-                    "system",
-                    f"You are a translation helper. Rewrite the assistant's coffee answer entirely in {lang_name}. "
-                    f"Do not change its meaning or add explanations. Output only the rewritten answer in {lang_name}."
-                ),
-                ("human", output),
-            ]
-            translation_response = base_ai.invoke(translation_messages)
-        usage = st.session_state["token_usage"]
-        usage["prompt"] += cb3.prompt_tokens
-        usage["completion"] += cb3.completion_tokens
-        usage["total"] += cb3.total_tokens
-        usage["cost"] += cb3.total_cost
-        st.session_state["token_usage"] = usage
-        output = translation_response.content or output
-    except Exception:
-        logging.exception("Language enforcement translation failed")
+    if lang_name != "English":
+        try:
+            with get_openai_callback() as cb3:
+                translation_messages = [
+                    (
+                        "system",
+                        f"You are a translation helper. Rewrite the assistant's coffee answer entirely in {lang_name}. "
+                        f"Do not change its meaning or add explanations. Output only the rewritten answer in {lang_name}."
+                    ),
+                    ("human", output),
+                ]
+                translation_response = base_ai.invoke(translation_messages)
+            usage = st.session_state["token_usage"]
+            usage["prompt"] += cb3.prompt_tokens
+            usage["completion"] += cb3.completion_tokens
+            usage["total"] += cb3.total_tokens
+            usage["cost"] += cb3.total_cost
+            st.session_state["token_usage"] = usage
+            output = translation_response.content or output
+        except Exception:
+            logging.exception("Language enforcement translation failed")
 
     st.session_state["chat"].append(("user", query))
     st.session_state["chat"].append(("assistant", output))
@@ -933,7 +1298,6 @@ def main() -> None:
         st.markdown("### ☕ Control Panel")
 
         api_key = st.text_input("OpenAI API Key", type="password")
-        st.session_state["api_key"] = api_key
 
         lang_options = [
             "English",
@@ -1016,7 +1380,7 @@ def main() -> None:
                     value=profile.get("favorite_origins", ""),
                 )
                 profile["varieties_interest"] = st.text_input(
-                    "Varieties you’re curious about (e.g. SL28, Geisha, Bourbon)",
+                    "Varieties you're curious about (e.g. SL28, Geisha, Bourbon)",
                     value=profile.get("varieties_interest", ""),
                 )
                 profile["process_preference"] = st.text_input(
@@ -1120,7 +1484,7 @@ def main() -> None:
             <div class="hero-title">☕ Coffee Brewer Assistant</div>
             <div class="hero-subtitle">
                 This coffee chatbot helps you explore origins, varieties and processing methods, and guides you
-                through filter brewing and the industry’s key gadgets for making great coffee at home.
+                through filter brewing and the industry's key gadgets for making great coffee at home.
             </div>
         </div>
         """,
@@ -1152,7 +1516,7 @@ def main() -> None:
         if not st.session_state["chat"]:
             st.markdown(
                 """
-**Hi, I’m your coffee assistant, here to help you learn about coffee and understand brewing better.**  
+**Hi, I'm your coffee assistant, here to help you learn about coffee and understand brewing better.**  
 
 You can talk to me about:
 
@@ -1162,7 +1526,7 @@ You can talk to me about:
 - Origins, varieties & processing (and how they affect flavour & brew)  
 - Coffee theory & education (extraction, water, roast, cupping, sensory)  
 
-I’m a coffee-focused assistant, so please keep in mind that other topics are outside my area of expertise.
+I'm a coffee-focused assistant, so please keep in mind that other topics are outside my area of expertise.
                 """
             )
 
@@ -1180,17 +1544,6 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
             on_change=handle_user_input,
         )
 
-        with st.expander("🔍 Sources from knowledge base used for the last answer"):
-            docs = st.session_state.get("last_docs", [])
-            if not docs:
-                st.caption("No specific knowledge base documents were used for the last answer.")
-            else:
-                for d in docs:
-                    src = d.metadata.get("source_file", "unknown")
-                    name = d.metadata.get("name") or d.metadata.get("id") or ""
-                    st.markdown(f"**Source file:** `{src}`  —  **Record:** `{name}`")
-                    st.code(d.page_content[:600])
-
         st.markdown("</div>", unsafe_allow_html=True)
 
     with ask_tab:
@@ -1201,37 +1554,37 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
             """
 **Brewing & recipes**
 
-- “Give me a V60 recipe for a light-roast washed Ethiopian coffee.”  
-- “How should I brew a natural processed Kenyan on Kalita?”  
-- “Turn this recipe into a batch brewer recipe for 1 litre.”
+- "Give me a V60 recipe for a light-roast washed Ethiopian coffee."  
+- "How should I brew a natural processed Kenyan on Kalita?"  
+- "Turn this recipe into a batch brewer recipe for 1 litre."
 
 **Troubleshooting**
 
-- “My coffee tastes sour / bitter / hollow / muddy – what should I change?”  
-- “I get a fast drawdown and weak cups, help me fix it.”  
-- “Why does the same recipe sometimes taste amazing and sometimes flat?”
+- "My coffee tastes sour / bitter / hollow / muddy – what should I change?"  
+- "I get a fast drawdown and weak cups, help me fix it."  
+- "Why does the same recipe sometimes taste amazing and sometimes flat?"
 
 **Grinder & gear**
 
-- “I have a Comandante C40 – what click range is a good starting point for V60?”  
-- “How much does my grinder really matter for filter coffee clarity?”  
-- “Compare flat vs conical burrs for light roast filter.”
+- "I have a Comandante C40 – what click range is a good starting point for V60?"  
+- "How much does my grinder really matter for filter coffee clarity?"  
+- "Compare flat vs conical burrs for light roast filter."
 
 **Origins, varieties & processing**
 
-- “How should I brew washed vs natural vs honey coffees differently?”  
-- “What flavours should I expect from Ethiopian vs Colombian coffees?”  
-- “Explain how an anaerobic natural might change my brew approach.”
+- "How should I brew washed vs natural vs honey coffees differently?"  
+- "What flavours should I expect from Ethiopian vs Colombian coffees?"  
+- "Explain how an anaerobic natural might change my brew approach."
 
 **Coffee theory & education**
 
-- “Explain extraction yield and strength in simple terms.”  
-- “How do grind size, ratio, and water temperature interact?”  
-- “What’s the point of blooming in pour-over?”  
+- "Explain extraction yield and strength in simple terms."  
+- "How do grind size, ratio, and water temperature interact?"  
+- "What's the point of blooming in pour-over?"  
 
 **Off-topic questions**
 
-- If you ask something **not related to coffee**, the assistant will tell you that it’s coffee-only and ask what you’d like to explore in coffee instead.
+- If you ask something **not related to coffee**, the assistant will tell you that it's coffee-only and ask what you'd like to explore in coffee instead.
             """
         )
 
@@ -1246,7 +1599,7 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 **Under the hood**
 
 - Your local JSONL files in the `DATA/` folder are turned into text chunks.  
-- Each chunk is embedded using OpenAI’s `text-embedding-3-small`.  
+- Each chunk is embedded using OpenAI's `text-embedding-3-small`.  
 - A Chroma vector store indexes those embeddings.  
 
 **When you ask a question**
@@ -1270,26 +1623,29 @@ I’m a coffee-focused assistant, so please keep in mind that other topics are o
 
 5. If tools are called, the app runs them and then makes a second model call **without tools**, giving it the tool results and asking it to answer the question in normal language **without mentioning tools**.
 
-6. You only see:
-   - the final assistant response  
-   - the retrieved sources from the knowledge base.
+6. You only see the final assistant response and chat history.
+
+**Source attribution**
+
+- Retrieved documents are logged internally with their metadata (`source_file`, `name`, `url`) and similarity scores.  
+- This information is available for debugging via terminal logs.
 
 **Spelling help for coffee terms**
 
 - If your question contains something that looks like a misspelt coffee word (e.g. a grinder or origin name), the app:
   - Tries to match it to a known coffee term (using fuzzy matching).  
   - Tells the model to interpret it as the closest match.  
-  - Asks the model to start by briefly checking with you: “Did you mean ‘X’?”  
+  - Asks the model to start by briefly checking with you: "Did you mean 'X'?"  
 
 **Knowledge base updates**
 
 - The app automatically monitors the `DATA/` folder for changes in `.jsonl` files (new files or modified timestamps).  
 - When changes are detected, it bumps an internal version counter and rebuilds the Chroma vectorstore so new data is used.  
-- You can still force a manual refresh at any time using the **“Reload DATA/ folder now”** button in the sidebar.
+- You can still force a manual refresh at any time using the **"Reload DATA/ folder now"** button in the sidebar.
 
 **Languages**
 
-- Use the **“Response language”** selector in the sidebar to decide which language answers should be in.  
+- Use the **"Response language"** selector in the sidebar to decide which language answers should be in.  
 - The assistant always answers in that selected language, even if you write in a different language, unless you explicitly ask for another language in your message.
 
 **Conversation export**
@@ -1322,3 +1678,4 @@ To tweak behaviour, the main levers are:
 
 if __name__ == "__main__":
     main()
+
