@@ -191,19 +191,18 @@ tiktoken==0.7.0
 
 ## Future Improvemnts
 
-- Shows retrieved sources for each answer and accuracy for the answer
-- Add memory limits for chat – only 20 messages are shown/saved
-- Add more languages and improve their output
-- Add more data + some books, coffee science articles, my own notes, and some thought-process schemas
-- Add Chat personality choices – barista, SCA cupper, trainer, etc.
-- Review the prompts with different LLMs and improve them for even less hallucination
-- Add a Brew History Log + Analytics Dashboard
-- Turn it into a real-life product usable not only at home, but also in coffee shops and roasteries
-- Add MCP (Model Context Protocol) Tools to read more data
-- Integrate the app with external APIs, enabling it to connect to different databases and tools to solve additional tasks
-- Add more tools and combine it with agent systems
-- Add RAG evaluation metrics – implement quantitative measures such as retrieval accuracy, similarity scores, response relevance, and elapsed time to continuously improve system grounding
-- Add source attribution – provide the sources/URLs of retrieved data and display them in the UI alongside the model’s answers
+- Add retrieved sources, URLs, and retrieval accuracy for each answer (source attribution)
+- Add full RAG evaluation metrics (similarity scores, relevance, elapsed time)
+- Add memory limits for chat (e.g., last 20 messages)
+- Improve language output quality and add more languages
+- Expand the knowledge base (books, coffee science articles, personal notes, schemas)
+- Add chat personality modes (barista, SCA cupper, trainer, etc.)
+- Improve prompts using multiple LLM evaluations to reduce hallucinations
+- Add Brew History Log + Analytics Dashboard
+- Prepare the app for real-world use in cafés and roasteries
+- Add MCP (Model Context Protocol) tools for richer data access
+- Integrate external APIs and databases
+- Add additional tools and combine them with agent systems for advanced workflows
 
 ## 📜 License
 MIT License
